@@ -1,0 +1,55 @@
+# korys kool konsoles: builds the 3DS app's emulator (Azahar + the family's home screen) for Apple-chip Macs.
+# The finished app is put together on sophia (make-3ds-app): it adds the icon, launcher and log key there.
+name: 3ds-mac
+
+on:
+  push:
+    branches: [3ds]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: 3ds-ccache-${{ github.sha }}
+          restore-keys: 3ds-ccache-
+      - name: Tools
+        run: brew install ccache ninja spirv-tools
+      - name: "Configure, tuned for Apple M-series (-mcpu=apple-m2, link-time optimisation)"
+        run: |
+          cmake -S . -B build -GNinja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_FLAGS=-mcpu=apple-m2 -DCMAKE_CXX_FLAGS=-mcpu=apple-m2 \
+            -DENABLE_LTO=ON -DENABLE_CCACHE=ON \
+            -DENABLE_ROOM_STANDALONE=OFF -DENABLE_TESTS=OFF -DENABLE_FFMPEG=OFF \
+            -DENABLE_WEB_SERVICE=OFF -DENABLE_DISCORD_RPC=OFF -DENABLE_QT_UPDATE_CHECKER=OFF \
+            -DCITRA_WARNINGS_AS_ERRORS=OFF
+      - name: Build
+        run: |
+          cd build
+          ninja
+          ninja bundle
+          ls bundle
+      - name: Pack
+        run: |
+          app=$(find build/bundle -maxdepth 1 -iname "azahar.app" -type d | head -1)
+          echo "app: $app"
+          ditto -c -k --keepParent "$app" 3ds-macos-arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3ds-macos-arm64
+          path: 3ds-macos-arm64.zip
+          retention-days: 14
