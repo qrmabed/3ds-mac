@@ -374,6 +374,7 @@ QString Install(const QString& path, const Konsole::Recent& game, const std::fun
 Konsole::Mods Mods(std::function<void()> texturesOn) {
     Konsole::Mods m;
     m.kinds = QStringLiteral("mods and texture packs");
+    m.fileTypes = {QStringLiteral("ips"), QStringLiteral("bps")};
     m.gameIdOf = [](const QString& path) { return GameIdIn(path); };
     m.install = [texturesOn](const QString& path, const Konsole::Recent& game) {
         return Install(path, game, texturesOn);
