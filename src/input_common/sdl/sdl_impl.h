@@ -46,6 +46,9 @@ public:
 
     void GetSystemBatteryState(float& percentage, bool& charging) override;
 
+    /// korys kool konsoles: tells the frontend when a controller comes or goes
+    void SetControllerCallback(ControllerCallback callback);
+
     /// Used by the Pollers during config
     std::atomic<bool> polling = false;
     Common::SPSCQueue<SDL_Event> event_queue;
@@ -53,6 +56,9 @@ public:
 
 private:
     void InitJoystick(int joystick_index);
+    void NotifyController(const std::shared_ptr<SDLJoystick>& joystick, bool connected);
+    std::mutex controller_callback_mutex;
+    ControllerCallback controller_callback;
     void CloseJoystick(SDL_JoystickID instance_id);
 
     /// Needs to be called before SDL_QuitSubSystem.

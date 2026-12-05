@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,6 +46,19 @@ Common::ParamPackage GetControllerAnalogBinds(const Common::ParamPackage& params
 
 /// Reloads the input devices
 void ReloadInputDevices();
+
+/// korys kool konsoles: a controller came or went (guid + port = the way Azahar's own mappings name it)
+struct ControllerEvent {
+    std::string name;
+    std::string guid;
+    int port = 0;
+    bool connected = false;
+    bool standard = false; // SDL knows its layout (a game controller): Azahar's own auto map works for it
+};
+using ControllerCallback = std::function<void(const ControllerEvent&)>;
+/// Sets the listener: it hears every controller already connected at once, then each change (called on the
+/// SDL thread). An empty callback stops it.
+void SetControllerCallback(ControllerCallback callback);
 
 struct BatteryState {
     float percentage = 1.0f;

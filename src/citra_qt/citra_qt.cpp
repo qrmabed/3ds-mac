@@ -117,6 +117,7 @@
 #include "core/movie.h"
 #include "core/savestate.h"
 #include "core/system_titles.h"
+#include "common/param_package.h"
 #include "input_common/main.h"
 #include "ui_main.h"
 #include "video_core/gpu.h"
@@ -468,6 +469,7 @@ GMainWindow::GMainWindow(Core::System& system_)
     ConnectAppEvents();
     ConnectMenuEvents();
     ConnectWidgetEvents();
+    KorysMenus();
 
     LOG_INFO(Frontend, "Azahar Version: {} | {}-{}", Common::g_build_fullname, Common::g_scm_branch,
              Common::g_scm_desc);
@@ -596,6 +598,13 @@ void GMainWindow::InitializeWidgets() {
         [this](const QString& path) { return KorysInstall(path); }, this);
     ui->horizontalLayout->addWidget(korys_home);
     connect(korys_home, &Konsole::Home::LaunchRequested, this, &GMainWindow::KorysPlay);
+    korys_home->SetMods(Korys::Mods([this] {
+        // a texture pack went in: Azahar's custom textures on (the player can switch them off again)
+        if (!Settings::values.custom_textures.GetValue()) {
+            Settings::values.custom_textures = true;
+            config->Save();
+        }
+    }));
 
     loading_screen = new LoadingScreen(this);
     loading_screen->hide();
@@ -992,6 +1001,7 @@ void GMainWindow::InitializeHotkeys() {
     connect_shortcut(QStringLiteral("Audio Mute/Unmute"), &GMainWindow::OnMute);
     connect_shortcut(QStringLiteral("Audio Volume Down"), &GMainWindow::OnDecreaseVolume);
     connect_shortcut(QStringLiteral("Audio Volume Up"), &GMainWindow::OnIncreaseVolume);
+    KorysClearClashes();
 
     // We use "static" here in order to avoid capturing by lambda due to a MSVC bug, which makes the
     // variable hold a garbage value after this function exits
@@ -2444,6 +2454,203 @@ QString GMainWindow::KorysInstall(const QString& path) {
     return QStringLiteral("Installing “%1”…").arg(QFileInfo(path).fileName());
 }
 
+// korys kool konsoles: the family's Mac menu bar (common/DESIGN.md, "Menus") on Azahar's own actions.
+// Azahar's menu bar is built (its actions keep working) but taken out of the window and never shown.
+void GMainWindow::KorysMenus() {
+    ui->menubar->setNativeMenuBar(false);
+    layout()->setMenuBar(nullptr); // so setMenuBar below doesn't delete it (and every action in it)
+    ui->menubar->hide();
+
+    Konsole::MenuActions a;
+    a.about = [this] { OnMenuAboutCitra(); };
+    a.settings = [this] { OnConfigure(); };
+    a.controllers = [this] {
+        korys_controls_tab = true;
+        OnConfigure();
+    };
+    a.playing = [this] { return emulation_running; };
+    a.paused = [this] {
+        return emulation_running &&
+               (!emu_thread || !emu_thread->IsRunning() || system.frame_limiter.IsFrameAdvancing());
+    };
+    a.pause = [this] { OnPauseContinueGame(); };
+    a.restart = [this] { ui->action_Restart->trigger(); };
+    a.saveState = [this] { ui->action_Quick_Save->trigger(); };
+    a.loadState = [this] { ui->action_Quick_Load->trigger(); };
+    a.stop = [this] { OnStopGame(); };
+    a.fullScreen = [this] {
+        if (emulation_running) {
+            ui->action_Fullscreen->trigger();
+        } else {
+            setWindowState(windowState() ^ Qt::WindowFullScreen);
+        }
+    };
+    a.players = [this] {
+        return korys_pads.empty()
+                   ? QStringList()
+                   : QStringList{QStringLiteral("Player 1: %1").arg(korys_pads.front().name)};
+    };
+    korys_menubar = Konsole::InstallMenuBar(this, korys_home, a);
+    KorysClearClashes();
+
+    InputCommon::SetControllerCallback([this](const InputCommon::ControllerEvent& e) {
+        const KorysPadInfo pad{QString::fromStdString(e.name), QString::fromStdString(e.guid), e.port,
+                               e.standard};
+        const bool connected = e.connected;
+        QMetaObject::invokeMethod(
+            this, [this, pad, connected] { KorysPad(pad, connected); }, Qt::QueuedConnection);
+    });
+    // no controller at start: the keyboard is Player 1 (undoes a pad layout left from last time)
+    QTimer::singleShot(1500, this, [this] {
+        if (korys_pads.empty()) {
+            KorysPlayerOne(nullptr);
+        }
+    });
+    Korys::TestHooks(korys_menubar, korys_home);
+}
+
+// Azahar's own keyboard shortcuts that the family menu bar uses (Ctrl+S, Ctrl+P, ...) are let go, so each key
+// does what the menu bar says (two owners of one key would make Qt ignore it).
+void GMainWindow::KorysClearClashes() {
+    if (!korys_menubar) {
+        return;
+    }
+    QSet<QKeySequence> family;
+    for (QAction* top : korys_menubar->actions()) {
+        if (QMenu* menu = top->menu()) {
+            for (QAction* act : menu->actions()) {
+                if (!act->shortcut().isEmpty()) {
+                    family.insert(act->shortcut());
+                }
+            }
+        }
+    }
+    QList<QAction*> theirs = actions();
+    theirs << render_window->actions() << secondary_window->actions();
+    for (QAction* act : theirs) {
+        if (family.contains(act->shortcut())) {
+            act->setShortcut({});
+        }
+    }
+    for (QShortcut* sc : findChildren<QShortcut*>()) {
+        if (family.contains(sc->key())) {
+            sc->setKey({});
+        }
+    }
+}
+
+namespace {
+std::string KorysNormal(const std::string& param) {
+    return Common::ParamPackage(param).Serialize();
+}
+std::string KorysKeyboardButton(int i) {
+    return InputCommon::GenerateKeyboardParam(QtConfig::default_buttons[i]);
+}
+std::string KorysKeyboardAnalog(int i) {
+    const auto& k = QtConfig::default_analogs[i];
+    return InputCommon::GenerateAnalogParamFromKeys(k[0], k[1], k[2], k[3], k[4], 0.5f);
+}
+// Azahar's own auto map, by position: it reads the pad as "the right face button is A" (SDL button 1 = east)
+Common::ParamPackage KorysPadButton(const std::string& guid, int port, int i) {
+    Common::ParamPackage base{{"engine", "sdl"}, {"api", "controller"}, {"guid", guid}};
+    base.Set("port", port);
+    base.Set("button", 1);
+    return InputCommon::GetControllerButtonBinds(base, i);
+}
+Common::ParamPackage KorysPadAnalog(const std::string& guid, int port, int i) {
+    Common::ParamPackage base{{"engine", "sdl"}, {"api", "controller"}, {"guid", guid}};
+    base.Set("port", port);
+    return InputCommon::GetControllerAnalogBinds(base, i);
+}
+// the profile is the keyboard default, or the layout this app made for a pad: the app may change it
+bool KorysProfileIsOurs(const Settings::InputProfile& p) {
+    for (int i = 0; i < Settings::NativeButton::NumButtons; i++) {
+        const Common::ParamPackage now(p.buttons[i]);
+        if (now.Serialize() == KorysNormal(KorysKeyboardButton(i))) {
+            continue;
+        }
+        if (now.Get("engine", "") != "sdl" ||
+            KorysPadButton(now.Get("guid", "0"), now.Get("port", 0), i).Serialize() != now.Serialize()) {
+            return false;
+        }
+    }
+    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; i++) {
+        const Common::ParamPackage now(p.analogs[i]);
+        if (now.Serialize() == KorysNormal(KorysKeyboardAnalog(i))) {
+            continue;
+        }
+        if (now.Get("engine", "") != "sdl" ||
+            KorysPadAnalog(now.Get("guid", "0"), now.Get("port", 0), i).Serialize() != now.Serialize()) {
+            return false;
+        }
+    }
+    return true;
+}
+} // namespace
+
+// a controller came or went (common/DESIGN.md, "Controllers")
+void GMainWindow::KorysPad(const KorysPadInfo& pad, bool connected) {
+    const auto same = [&pad](const KorysPadInfo& p) { return p.guid == pad.guid && p.port == pad.port; };
+    const auto it = std::find_if(korys_pads.begin(), korys_pads.end(), same);
+    if (connected) {
+        if (it != korys_pads.end()) {
+            return;
+        }
+        korys_pads.push_back(pad);
+        if (korys_pads.size() == 1) {
+            KorysPlayerOne(&korys_pads.front());
+        }
+        return;
+    }
+    if (it == korys_pads.end()) {
+        return;
+    }
+    const bool was_player_one = it == korys_pads.begin();
+    const KorysPadInfo gone = *it;
+    korys_pads.erase(it);
+    if (!was_player_one) {
+        return;
+    }
+    Konsole::Log(QStringLiteral("controller player=1 name=%1 event=disconnected").arg(Konsole::Quote(gone.name)));
+    korys_home->ShowStatus(QStringLiteral("%1 disconnected").arg(gone.name));
+    KorysPlayerOne(korys_pads.empty() ? nullptr : &korys_pads.front());
+}
+
+// Player 1 is this pad now (nullptr: the keyboard). A layout the player made in Controller Settings stays.
+void GMainWindow::KorysPlayerOne(const KorysPadInfo* pad) {
+    if (pad) {
+        Konsole::Log(QStringLiteral("controller player=1 name=%1 event=connected").arg(Konsole::Quote(pad->name)));
+        korys_home->ShowStatus(QStringLiteral("Player 1: %1").arg(pad->name));
+    }
+    const int index = Settings::values.current_input_profile_index;
+    if (index < 0 || index >= static_cast<int>(Settings::values.input_profiles.size()) ||
+        !KorysProfileIsOurs(Settings::values.input_profiles[index])) {
+        return;
+    }
+    Settings::InputProfile profile = Settings::values.input_profiles[index];
+    const bool pad_layout = pad && pad->standard;
+    for (int i = 0; i < Settings::NativeButton::NumButtons; i++) {
+        const auto bind = pad_layout ? KorysPadButton(pad->guid.toStdString(), pad->port, i)
+                                     : Common::ParamPackage{};
+        profile.buttons[i] = bind.Has("engine") ? bind.Serialize() : KorysKeyboardButton(i);
+    }
+    for (int i = 0; i < Settings::NativeAnalog::NumAnalogs; i++) {
+        const auto bind = pad_layout ? KorysPadAnalog(pad->guid.toStdString(), pad->port, i)
+                                     : Common::ParamPackage{};
+        profile.analogs[i] = bind.Has("engine") ? bind.Serialize() : KorysKeyboardAnalog(i);
+    }
+    if (profile.buttons == Settings::values.input_profiles[index].buttons &&
+        profile.analogs == Settings::values.input_profiles[index].analogs) {
+        return; // already so
+    }
+    Settings::values.input_profiles[index] = profile;
+    Settings::LoadProfile(index);
+    config->Save();
+    if (system.IsPoweredOn()) {
+        system.ApplySettings();
+    }
+}
+
 void GMainWindow::KorysShowHome() {
     Konsole::ThePerf().Stop();
     game_list->hide();
@@ -2936,7 +3143,7 @@ void GMainWindow::ToggleSecondaryFullscreen() {
 void GMainWindow::ShowFullscreen() {
     if (ui->action_Single_Window_Mode->isChecked()) {
         UISettings::values.geometry = saveGeometry();
-        ui->menubar->hide();
+        // korys: Azahar's own menu bar stays hidden (the family's is the Mac's own top bar)
         statusBar()->hide();
 #ifdef NEEDS_ROUND_CORNERS_FIX
         WindowCornerManager::instance().blockRoundedCorners(this, true);
@@ -2954,7 +3161,6 @@ void GMainWindow::ShowFullscreen() {
 void GMainWindow::HideFullscreen() {
     if (ui->action_Single_Window_Mode->isChecked()) {
         statusBar()->setVisible(ui->action_Show_Status_Bar->isChecked());
-        ui->menubar->show();
 #ifdef NEEDS_ROUND_CORNERS_FIX
         WindowCornerManager::instance().blockRoundedCorners(this, false);
 #endif
@@ -3192,6 +3398,9 @@ void GMainWindow::OnConfigure() {
     Settings::SetConfiguringGlobal(true);
     ConfigureDialog configureDialog(this, hotkey_registry, system, gl_renderer, physical_devices,
                                     !multiplayer_state->IsHostingPublicRoom());
+    if (std::exchange(korys_controls_tab, false)) {
+        configureDialog.SelectControls(); // korys: Controls > Controller Settings…
+    }
     connect(&configureDialog, &ConfigureDialog::LanguageChanged, this,
             &GMainWindow::OnLanguageChanged);
     auto old_theme = UISettings::values.theme;

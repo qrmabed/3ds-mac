@@ -454,16 +454,66 @@ void SDLState::HandleGameControllerEvent(const SDL_Event& event) {
 #endif
     // this event will get called twice
     case SDL_CONTROLLERDEVICEREMOVED:
-    case SDL_JOYDEVICEREMOVED:
+    case SDL_JOYDEVICEREMOVED: {
         LOG_DEBUG(Input, "Device removed with Instance_ID {}", event.jdevice.which);
+        auto joystick = GetSDLJoystickBySDLID(event.jdevice.which);
+        if (joystick) {
+            NotifyController(joystick, false); // korys: before it closes (its name is still there)
+        }
         CloseJoystick(event.jdevice.which);
         break;
+    }
 
     case SDL_CONTROLLERDEVICEADDED:
-    case SDL_JOYDEVICEADDED:
+    case SDL_JOYDEVICEADDED: {
         LOG_DEBUG(Input, "Device added with index {}", event.jdevice.which);
         InitJoystick(event.jdevice.which);
+        if (auto joystick =
+                GetSDLJoystickBySDLID(SDL_JoystickGetDeviceInstanceID(event.jdevice.which))) {
+            NotifyController(joystick, true); // korys
+        }
         break;
+    }
+    }
+}
+
+// korys kool konsoles: the frontend hears controllers come and go
+void SDLState::NotifyController(const std::shared_ptr<SDLJoystick>& joystick, bool connected) {
+    SDL_Joystick* sdl_joystick = joystick->GetSDLJoystick();
+    if (!sdl_joystick) {
+        return;
+    }
+    ControllerEvent event;
+    const char* name = SDL_JoystickName(sdl_joystick);
+    event.name = name ? name : "Controller";
+    event.guid = joystick->GetGUID();
+    event.port = joystick->GetPort();
+    event.connected = connected;
+    event.standard = joystick->GetSDLGameController() != nullptr;
+    std::lock_guard lock{controller_callback_mutex};
+    if (controller_callback) {
+        controller_callback(event);
+    }
+}
+
+void SDLState::SetControllerCallback(ControllerCallback callback) {
+    {
+        std::lock_guard lock{controller_callback_mutex};
+        controller_callback = std::move(callback);
+    }
+    std::vector<std::shared_ptr<SDLJoystick>> now;
+    {
+        JoystickMapLock lock{joystick_map_mutex};
+        for (auto& [guid, list] : joystick_map) {
+            for (auto& joystick : *list) {
+                if (joystick->GetSDLJoystick()) {
+                    now.push_back(joystick);
+                }
+            }
+        }
+    }
+    for (auto& joystick : now) {
+        NotifyController(joystick, true);
     }
 }
 

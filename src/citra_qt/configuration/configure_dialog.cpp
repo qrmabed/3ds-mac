@@ -144,6 +144,14 @@ void ConfigureDialog::PopulateSelectionList() {
     }
 }
 
+void ConfigureDialog::SelectControls() {
+    for (int row = 0; row < ui->selectorList->count(); row++) {
+        if (ui->selectorList->item(row)->text() == tr("Controls")) {
+            ui->selectorList->setCurrentRow(row);
+        }
+    }
+}
+
 void ConfigureDialog::OnLanguageChanged(const QString& locale) {
     emit LanguageChanged(locale);
     // first apply the configuration, and then restore the display

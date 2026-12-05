@@ -388,6 +388,20 @@ private:
     void KorysPlay(const QString& path, const QString& name, const QString& id);
     QString KorysInstall(const QString& path);
     void KorysShowHome();
+    // the family's Mac menu bar (Azahar's own menus are built but never shown)
+    class QMenuBar* korys_menubar = nullptr;
+    bool korys_controls_tab = false; // the next OnConfigure opens on Controls
+    void KorysMenus();
+    void KorysClearClashes();
+    // controllers: connected ones in order; the first is Player 1 (the 3DS is one player)
+    struct KorysPadInfo {
+        QString name, guid;
+        int port = 0;
+        bool standard = false;
+    };
+    std::vector<KorysPadInfo> korys_pads;
+    void KorysPad(const KorysPadInfo& pad, bool connected);
+    void KorysPlayerOne(const KorysPadInfo* pad);
     LoadingScreen* loading_screen;
 
     // Status bar elements

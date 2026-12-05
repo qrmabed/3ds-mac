@@ -44,6 +44,7 @@ public:
     ~ConfigureDialog() override;
 
     void ApplyConfiguration();
+    void SelectControls(); // korys: open on the Controls page (Controller Settings…)
 
 private slots:
     void OnLanguageChanged(const QString& locale);

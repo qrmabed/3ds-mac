@@ -241,6 +241,14 @@ void ReloadInputDevices() {
     udp->ReloadUDPClient();
 }
 
+void SetControllerCallback(ControllerCallback callback) {
+#ifdef HAVE_SDL2
+    if (auto* state = dynamic_cast<SDL::SDLState*>(sdl.get())) {
+        state->SetControllerCallback(std::move(callback));
+    }
+#endif
+}
+
 BatteryState GetSystemBatteryState() {
 #ifdef HAVE_SDL2
     BatteryState new_state{};
