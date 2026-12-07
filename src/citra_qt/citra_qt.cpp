@@ -505,6 +505,7 @@ GMainWindow::GMainWindow(Core::System& system_)
     render_window->setWindowIcon(azahar_icon);
     secondary_window->setWindowIcon(azahar_icon);
 
+    Konsole::CoverWindow(this); // korys: from jungleLauncher the window has no frame and covers the whole screen
     show();
 
     // If the theme is updated before show() it doesn't apply properly, so do it again here.
@@ -2491,6 +2492,9 @@ void GMainWindow::KorysMenus() {
                    : QStringList{QStringLiteral("Player 1: %1").arg(korys_pads.front().name)};
     };
     korys_menubar = Konsole::InstallMenuBar(this, korys_home, a);
+    if (Konsole::FromLauncher()) {
+        statusBar()->hide(); // only the game on the screen
+    }
     KorysClearClashes();
 
     InputCommon::SetControllerCallback([this](const InputCommon::ControllerEvent& e) {
@@ -3104,7 +3108,7 @@ void GMainWindow::OnLoadComplete() {
 }
 
 void GMainWindow::ToggleFullscreen() {
-    if (!emulation_running) {
+    if (!emulation_running || Konsole::FromLauncher()) { // korys: from the launcher the window covers the screen
         return;
     }
     if (secondary_window->isVisible() && secondary_window->isActiveWindow()) {
@@ -3141,6 +3145,9 @@ void GMainWindow::ToggleSecondaryFullscreen() {
 }
 
 void GMainWindow::ShowFullscreen() {
+    if (Konsole::FromLauncher()) { // korys: the window covers the screen already; never the Mac's own full screen
+        return;
+    }
     if (ui->action_Single_Window_Mode->isChecked()) {
         UISettings::values.geometry = saveGeometry();
         // korys: Azahar's own menu bar stays hidden (the family's is the Mac's own top bar)
